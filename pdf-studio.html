@@ -94,6 +94,14 @@ main{display:flex;min-height:0;position:relative}
 #frpanel .frrow .tb{flex:1;justify-content:center}
 #frpanel .frrow .tb.icon{flex:none}
 #frpanel small{color:var(--mut);font-size:12px}
+.page{overflow:visible}
+.pc{position:absolute}
+.ov .cropbox{position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,.5);outline:2px solid #fff;outline-offset:-1px;cursor:move;z-index:4}
+.ov .cropbox::after{content:"";position:absolute;inset:0;border:1.5px dashed var(--sel);pointer-events:none}
+.ov .cbh{position:absolute;width:14px;height:14px;background:#fff;border:2px solid var(--sel);border-radius:3px;transform:translate(-50%,-50%);touch-action:none}
+.ov .cblabel{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.7);color:#fff;font-size:12px;padding:2px 7px;border-radius:6px;pointer-events:none}
+body.t-crop .ov .cropbox,body.t-crop .ov .cropbox *{pointer-events:auto}
+body.t-crop .ov .cblabel{pointer-events:none}
 .ov .edhov{position:absolute;pointer-events:none;border:1.5px solid var(--sel);background:rgba(42,123,255,.14);border-radius:2px}
 .ov .up.sel{outline:1.5px dashed var(--sel);outline-offset:1px}
 .ov .hnd{position:absolute;width:11px;height:11px;background:#fff;border:2px solid var(--sel);border-radius:3px;transform:translate(-50%,-50%);cursor:nwse-resize;touch-action:none;z-index:3}
@@ -186,6 +194,7 @@ dialog#dImg{width:min(560px,94vw)}
 <!-- strumenti -->
 <div class="bar" id="tools">
   <button class="tb on" data-tool="select" data-ic="cursor" title="Seleziona / sposta (V)"><span>Seleziona</span></button>
+  <button class="tb" data-tool="crop" data-ic="crop" title="Ritaglia pagina: scegli l'area da tenere (C)"><span>Ritaglia</span></button>
   <button class="tb" data-tool="edit" data-ic="edittext" title="Modifica il testo già presente nel PDF (E)"><span>Modifica testo</span></button>
   <span class="sep"></span>
   <button class="tb" data-tool="text" data-ic="text" title="Aggiungi testo (T)"><span>Testo</span></button>
@@ -225,6 +234,13 @@ dialog#dImg{width:min(560px,94vw)}
     <button class="tb icon" id="pBold" title="Grassetto" style="font-weight:800">B</button>
     <button class="tb icon" id="pItal" title="Corsivo" style="font-style:italic;font-family:serif">I</button>
   </label>
+  <span id="cropCtl" hidden style="display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <label>Applica a <select class="field" id="cpScope"><option value="cur">Pagina corrente</option><option value="sel">Pagine selezionate</option><option value="all">Tutte le pagine</option></select></label>
+    <label title="Rasterizza le pagine ritagliate: il contenuto fuori dal riquadro non è più recuperabile"><input type="checkbox" id="cpHard"> Elimina davvero il resto</label>
+    <button class="tb" id="cpAuto" data-ic="crop" style="border-color:var(--line)"><span>Rileva contenuto</span></button>
+    <button class="tb primary" id="cpApply"><span>Applica ritaglio</span></button>
+    <button class="tb" id="cpReset" style="border-color:var(--line)"><span>Rimuovi ritaglio</span></button>
+  </span>
   <label id="lStrip" title="Rasterizza la pagina al salvataggio, così il testo originale non è più recuperabile"><input type="checkbox" id="pStrip"> Elimina davvero il testo originale</label>
   <span class="sp"></span>
   <button class="tb" id="bDelItem" data-ic="trash"><span>Elimina elemento</span></button>
@@ -365,6 +381,7 @@ const ICONS = {
   edittext:'M3 18h12M5 14l4-9 4 9M6.5 11h5M14 20l1-4 6-6 3 3-6 6z',
   replace:'M3 8h14l-3-3M3 8l3 3M21 16H7l3 3M21 16l-3-3',
   imgs:'M3 6h12v10H3zM6 19h12V9M3 13l3-3 3 3 2-2 4 4',
+  crop:'M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14',
   hl:'M4 20h6l10-10-6-6L4 14zM4 20l-1 1M9 9l6 6', pen:'M4 20l1-4L17 4l3 3L8 19zM14 7l3 3',
   rect:'M4 6h16v12H4z', redact:'M4 6h16v12H4z', note:'M4 4h16v12H9l-5 5zM8 8h8M8 12h5',
   image:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01', sign:'M3 16c3-8 5-8 6-3s3 3 5-2 3 0 7-1M3 21h18',
@@ -385,7 +402,7 @@ const S = {
   pages: [],              // {src,idx,rot,annots:[]}
   sel: new Set(),         // pagine selezionate nelle miniature
   cur: 0, zoom: 1, fit: 'width',
-  tool: 'select', selId: null, editing: null,
+  tool: 'select', selId: null, editing: null, cropEdit: false, cropDraft: null,
   hist: [], hi: -1, dirty: false, name: 'documento.pdf',
   search: { q: '', hits: [], i: -1 }
 };
@@ -410,11 +427,17 @@ function fromView(u, v, R){ switch(R){ case 90:return[v,1-u]; case 180:return[1-
 function dView2Norm(du, dv, R){ switch(R){ case 90:return[dv,-du]; case 180:return[-du,-dv]; case 270:return[-dv,du]; default:return[du,dv]; } }
 function rot2(x, y, deg){ const r=deg*Math.PI/180,c=Math.cos(r),s=Math.sin(r); return [x*c-y*s, x*s+y*c]; }
 
-function geoOf(pg, zoom){
+function geoOf(pg, zoom, forceCrop){
   const b = S.sources[pg.src].bases[pg.idx];
   const R = (b.ir + pg.rot) % 360, sw = R % 180 !== 0;
   const vw = sw ? b.H : b.W, vh = sw ? b.W : b.H, s = (zoom ?? S.zoom) * PT;
-  return { R, vw, vh, s, wpx: vw*s, hpx: vh*s };
+  let cu0 = 0, cv0 = 0, cu1 = 1, cv1 = 1;            // area visibile (ritaglio) in coordinate di vista normalizzate
+  if (pg.crop && (forceCrop || !S.cropEdit)){
+    const a = toView(pg.crop.x0, pg.crop.y0, R), c = toView(pg.crop.x1, pg.crop.y1, R);
+    cu0 = Math.min(a[0], c[0]); cu1 = Math.max(a[0], c[0]); cv0 = Math.min(a[1], c[1]); cv1 = Math.max(a[1], c[1]);
+  }
+  return { R, vw, vh, s, wpx: vw*s, hpx: vh*s, cu0, cv0, cu1, cv1, cvw: vw*(cu1-cu0), cvh: vh*(cv1-cv0),
+           cwpx: vw*s*(cu1-cu0), chpx: vh*s*(cv1-cv0), ox: cu0*vw*s, oy: cv0*vh*s, cropped: cu0 > 0 || cv0 > 0 || cu1 < 1 || cv1 < 1 };
 }
 const geo = i => geoOf(S.pages[i]);
 
@@ -805,7 +828,7 @@ function commit(){
 }
 function restore(delta){
   const ni = S.hi + delta; if (ni < 0 || ni >= S.hist.length) return;
-  const sig = p => p.map(x => x.src+'.'+x.idx+'.'+x.rot).join();
+  const sig = p => p.map(x => x.src+'.'+x.idx+'.'+x.rot+JSON.stringify(x.crop||0)).join();
   const old = sig(S.pages);
   S.hi = ni; S.pages = JSON.parse(S.hist[ni]); S.selId = null; S.dirty = true;
   S.cur = clamp(S.cur, 0, S.pages.length-1);
@@ -816,8 +839,8 @@ function restore(delta){
 function applyFit(){
   if (!S.fit || !S.pages.length) return;
   const g = geo(clamp(S.cur,0,S.pages.length-1));
-  let z = (viewer.clientWidth - 36) / (g.vw * PT);
-  if (S.fit === 'page') z = Math.min(z, (viewer.clientHeight - 36) / (g.vh * PT));
+  let z = (viewer.clientWidth - 36) / (g.cvw * PT);
+  if (S.fit === 'page') z = Math.min(z, (viewer.clientHeight - 36) / (g.cvh * PT));
   S.zoom = clamp(z, .1, 5);
 }
 
@@ -839,14 +862,15 @@ async function rebuild(){
     const g = geo(i);
     const el = document.createElement('div');
     el.className = 'page'; el.dataset.i = i;
-    el.style.width = g.wpx + 'px'; el.style.height = g.hpx + 'px';
-    el.innerHTML = '<canvas></canvas><div class="textLayer"></div><div class="sr"></div><div class="ov"></div>';
+    el.style.width = g.cwpx + 'px'; el.style.height = g.chpx + 'px';
+    if (g.cropped || S.cropEdit) el.style.overflow = 'hidden';
+    el.innerHTML = `<div class="pc" style="left:${-g.ox}px;top:${-g.oy}px;width:${g.wpx}px;height:${g.hpx}px"><canvas></canvas><div class="textLayer"></div><div class="sr"></div><div class="ov"></div></div>`;
     pageEls.push(el); fragP.appendChild(el);
 
     const th = document.createElement('div');
     th.className = 'th'; th.dataset.i = i; th.draggable = true;
-    const ts = 112 / g.vw;
-    th.innerHTML = `<div class="thc" style="width:${Math.round(g.vw*ts)}px;height:${Math.round(g.vh*ts)}px"></div><div class="thn">${i+1}</div>`;
+    const ts = 112 / g.cvw;
+    th.innerHTML = `<div class="thc" style="width:${Math.round(g.cvw*ts)}px;height:${Math.round(g.cvh*ts)}px"></div><div class="thn">${i+1}</div>`;
     bindThumb(th, i);
     thEls.push(th); fragT.appendChild(th);
   });
@@ -885,12 +909,17 @@ async function renderPageImpl(i){
 
 async function renderThumb(i){
   const th = thEls[i]; if (!th || th._done) return; th._done = true;
-  const pg = S.pages[i], g = geoOf(pg, 1), key = `${pg.src}:${pg.idx}:${g.R}`;
+  const pg = S.pages[i], g = geoOf(pg, 1), ts = 112 / g.cvw, key = `${pg.src}:${pg.idx}:${g.R}:${Math.round(g.vw*ts)}`;
   const box = th.querySelector('.thc');
-  const put = c => { box.textContent=''; const cc=c.cloneNode?document.createElement('canvas'):c; cc.width=c.width; cc.height=c.height; cc.getContext('2d').drawImage(c,0,0); cc.style.width=box.style.width; cc.style.height=box.style.height; box.appendChild(cc); };
+  const put = c => {
+    box.textContent = ''; box.style.position = 'relative'; box.style.overflow = 'hidden';
+    const cc = document.createElement('canvas'); cc.width = c.width; cc.height = c.height; cc.getContext('2d').drawImage(c, 0, 0);
+    cc.style.cssText = `position:absolute;max-width:none;width:${g.vw*ts}px;height:${g.vh*ts}px;left:${-g.cu0*g.vw*ts}px;top:${-g.cv0*g.vh*ts}px`;
+    box.appendChild(cc);
+  };
   if (thumbCache.has(key)) return put(thumbCache.get(key));
   const p = getPdfPage(pg.src, pg.idx); if (!p) return;
-  const sc = (112 * Math.min(2, window.devicePixelRatio||1)) / g.vw;
+  const sc = Math.min((112 * Math.min(2, window.devicePixelRatio||1)) / g.cvw, 1800 / g.vw);
   const vp = p.getViewport({ scale:sc, rotation:g.R });
   const c = document.createElement('canvas'); c.width=Math.floor(vp.width); c.height=Math.floor(vp.height);
   try { await p.render({ canvasContext:c.getContext('2d'), viewport:vp, background:'#fff' }).promise; thumbCache.set(key, c); put(c); } catch{}
@@ -910,6 +939,7 @@ function drawOverlay(i){
   const svg = svgEl('svg', { width:g.wpx, height:g.hpx, viewBox:`0 0 ${g.wpx} ${g.hpx}` }, 'osvg');
   ov.appendChild(svg);
   const P = (x,y) => { const [u,v]=toView(x,y,g.R); return [u*g.wpx, v*g.hpx]; };
+  if (S.cropEdit && S.cropDraft && S.cropDraft.i === i) drawCropBox(ov, g);
   for (const it of pg.annots){
     const sel = it.id === S.selId;
     if (it.t === 'ink'){
@@ -947,6 +977,15 @@ function drawOverlay(i){
       ov.appendChild(d);
     }
   }
+}
+const CROP_H = { nw:[0,0], n:[.5,0], ne:[1,0], e:[1,.5], se:[1,1], s:[.5,1], sw:[0,1], w:[0,.5] };
+function drawCropBox(ov, g){
+  const d = S.cropDraft, box = document.createElement('div'); box.className = 'cropbox';
+  box.style.cssText = `left:${d.u0*g.wpx}px;top:${d.v0*g.hpx}px;width:${(d.u1-d.u0)*g.wpx}px;height:${(d.v1-d.v0)*g.hpx}px`;
+  for (const k in CROP_H){ const h = document.createElement('div'); h.className = 'cbh'; h.dataset.h = k; h.style.left = CROP_H[k][0]*100 + '%'; h.style.top = CROP_H[k][1]*100 + '%'; h.style.cursor = { nw:'nwse', se:'nwse', ne:'nesw', sw:'nesw', n:'ns', s:'ns', e:'ew', w:'ew' }[k] + '-resize'; box.appendChild(h); }
+  const wpt = (d.u1-d.u0)*g.vw, hpt = (d.v1-d.v0)*g.vh, lb = document.createElement('div'); lb.className = 'cblabel';
+  lb.textContent = `${Math.round(wpt*25.4/72)} × ${Math.round(hpt*25.4/72)} mm`; box.appendChild(lb);
+  ov.appendChild(box);
 }
 function bboxOf(pts, pad=0){
   let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9; pts.forEach(p=>{x0=Math.min(x0,p[0]);y0=Math.min(y0,p[1]);x1=Math.max(x1,p[0]);y1=Math.max(y1,p[1]);});
@@ -1083,13 +1122,14 @@ const ctxType = () => { const it = selItem(); const t = it ? it.t : S.tool; retu
 function propKey(type){ return type === 'text' || type === 'note' ? 'size' : 'lw'; }
 function updateProps(){
   const it = selItem(), type = ctxType(), bar = $('#props');
-  ['#lColor','#lBg','#lSize','#lFont','#lStrip'].forEach(x => $(x).hidden = true);
+  ['#lColor','#lBg','#lSize','#lFont','#lStrip','#cropCtl'].forEach(x => $(x).hidden = true);
   $('#bDelItem').hidden = !it;
   if (!type){ $('#pTitle').textContent = 'Seleziona uno strumento per annotare il documento'; $('#pHint').textContent = ''; return; }
-  const names = { edit:'Modifica testo', text:'Testo', note:'Nota', hl:'Evidenziatore', ink:'Disegno', rect:'Rettangolo', redact:'Oscura', img:'Immagine' };
+  const names = { crop:'Ritaglia pagina', edit:'Modifica testo', text:'Testo', note:'Nota', hl:'Evidenziatore', ink:'Disegno', rect:'Rettangolo', redact:'Oscura', img:'Immagine' };
   const eff = it && it.t === 'text' && it.bg ? 'note' : type;
   $('#pTitle').textContent = (it ? 'Elemento selezionato: ' : '') + (names[eff] || '');
   const v = it || DEF[eff] || {};
+  $('#cropCtl').hidden = type !== 'crop';
   const isEd = type === 'edit' || !!(it && it.ed);
   $('#lStrip').hidden = !isEd; $('#pStrip').checked = it && it.ed ? !!it.strip : !!DEF.edit.strip;
   const isText = type === 'text' || type === 'note', isShape = type === 'rect' || type === 'ink';
@@ -1097,7 +1137,7 @@ function updateProps(){
   $('#lSize').hidden = !(isText || isShape);
   $('#lSizeT').textContent = isText ? 'Dimensione' : 'Spessore';
   $('#lFont').hidden = !isText; $('#lBg').hidden = !isText;
-  $('#pHint').textContent = type === 'redact' ? 'Le aree oscurate rimuovono il contenuto sottostante al salvataggio.' : (it ? '' : (type === 'hl' ? 'Trascina sull\'area da evidenziare' : (type === 'edit' ? 'Clicca su una parola del documento per modificarla' : isText ? 'Clicca sulla pagina per scrivere' : (type==='ink' ? 'Tieni premuto e disegna' : 'Trascina sulla pagina'))));
+  $('#pHint').textContent = type === 'redact' ? 'Le aree oscurate rimuovono il contenuto sottostante al salvataggio.' : (it ? '' : (type === 'hl' ? 'Trascina sull\'area da evidenziare' : (type === 'crop' ? 'Trascina sulla pagina per disegnare l\'area da tenere, poi regola i bordi con le maniglie' : type === 'edit' ? 'Clicca su una parola del documento per modificarla' : isText ? 'Clicca sulla pagina per scrivere' : (type==='ink' ? 'Tieni premuto e disegna' : 'Trascina sulla pagina'))));
   if (isText || isShape || type === 'hl') $('#pColor').value = v.c || '#000000';
   if (isText) $('#pSize').value = v.size ?? 14; else if (isShape) $('#pSize').value = v.lw ?? 2;
   if (isText){ $('#pFont').value = v.font || 'Helvetica'; $('#pBold').classList.toggle('on', !!v.bold); $('#pItal').classList.toggle('on', !!v.ital); $('#pBg').value = v.bg || '#fff59d'; $('#pBgOn').checked = !!v.bg; }
@@ -1125,9 +1165,13 @@ $('#bDelItem').addEventListener('click', deleteSelected);
 function setTool(t){
   endEdit();
   S.tool = t; S.selId = null;
-  document.body.className = t === 'select' ? 't-select' : 't-draw';
+  const wasCrop = S.cropEdit; S.cropEdit = t === 'crop';
+  document.body.className = t === 'select' ? 't-select' : (t === 'crop' ? 't-draw t-crop' : 't-draw');
   $$('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
-  S.pages.forEach((_,i) => drawOverlay(i));
+  if (S.cropEdit){ const pg = S.pages[S.cur], c = pg?.crop; S.cropDraft = null;
+    if (c){ const R = geo(S.cur).R, a = toView(c.x0, c.y0, R), d = toView(c.x1, c.y1, R); S.cropDraft = { i:S.cur, u0:Math.min(a[0], d[0]), v0:Math.min(a[1], d[1]), u1:Math.max(a[0], d[0]), v1:Math.max(a[1], d[1]) }; $('#cpHard').checked = !!c.hard; } }
+  else S.cropDraft = null;
+  if (wasCrop || S.cropEdit) rebuild(); else S.pages.forEach((_,i) => drawOverlay(i));
   updateProps();
 }
 $$('#tools [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
@@ -1146,7 +1190,7 @@ function deleteSelected(){
 
 /* ---------- interazione col mouse/touch sulle pagine ---------- */
 let D = null;
-function relPos(e, pe){ const r = pe.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function relPos(e, pe){ const r = (pe.querySelector('.pc') || pe).getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 
 viewer.addEventListener('pointerdown', e => {
   if (e.button !== 0 || !S.pages.length) return;
@@ -1168,6 +1212,12 @@ viewer.addEventListener('pointerdown', e => {
   // strumenti di creazione
   e.preventDefault();
   const [x, y] = relPos(e, pe);
+  if (S.tool === 'crop'){
+    const hnd = e.target.closest('.cbh'), inBox = e.target.closest('.cropbox');
+    if (!hnd && !inBox || !S.cropDraft || S.cropDraft.i !== i){ S.cropDraft = { i, u0:x/g.wpx, v0:y/g.hpx, u1:x/g.wpx, v1:y/g.hpx }; D = { kind:'crop', mode:'new', i, g, su:x/g.wpx, sv:y/g.hpx }; }
+    else D = { kind:'crop', mode:hnd ? hnd.dataset.h : 'move', i, g, su:x/g.wpx, sv:y/g.hpx, orig:{ ...S.cropDraft } };
+    return;
+  }
   if (S.tool === 'edit'){ editTextAt(i, x, y); return; }
   D = { kind:'create', tool:S.tool, i, g, pe, x0:x, y0:y, x1:x, y1:y, pts:[[x,y]] };
   const svg = pe.querySelector('.osvg');
@@ -1177,6 +1227,21 @@ viewer.addEventListener('pointerdown', e => {
 
 addEventListener('pointermove', e => {
   if (!D) return;
+  if (D.kind === 'crop'){
+    const g = D.g, [x, y] = relPos(e, pageEls[D.i]), u = clamp(x/g.wpx, 0, 1), v = clamp(y/g.hpx, 0, 1), d = S.cropDraft, o = D.orig, MIN = 12;
+    if (D.mode === 'new'){ d.u0 = Math.min(D.su, u); d.u1 = Math.max(D.su, u); d.v0 = Math.min(D.sv, v); d.v1 = Math.max(D.sv, v); }
+    else if (D.mode === 'move'){
+      const w = o.u1 - o.u0, h = o.v1 - o.v0, du = clamp(o.u0 + (u - D.su), 0, 1 - w), dv = clamp(o.v0 + (v - D.sv), 0, 1 - h);
+      d.u0 = du; d.u1 = du + w; d.v0 = dv; d.v1 = dv + h;
+    } else {
+      const k = D.mode;
+      if (k.includes('w')) d.u0 = clamp(u, 0, d.u1 - MIN/g.wpx);
+      if (k.includes('e')) d.u1 = clamp(u, d.u0 + MIN/g.wpx, 1);
+      if (k.includes('n')) d.v0 = clamp(v, 0, d.v1 - MIN/g.hpx);
+      if (k.includes('s')) d.v1 = clamp(v, d.v0 + MIN/g.hpx, 1);
+    }
+    drawOverlay(D.i); return;
+  }
   if (D.kind === 'create'){
     const [x, y] = relPos(e, D.pe); D.x1 = x; D.y1 = y;
     if (D.tool === 'ink'){
@@ -1215,6 +1280,11 @@ addEventListener('pointermove', e => {
 
 addEventListener('pointerup', e => {
   if (!D) return; const d = D; D = null;
+  if (d.kind === 'crop'){
+    const c = S.cropDraft;
+    if (c && ((c.u1 - c.u0) * d.g.wpx < 12 || (c.v1 - c.v0) * d.g.hpx < 12)) S.cropDraft = d.orig ? { ...d.orig } : null;
+    drawOverlay(d.i); updateProps(); return;
+  }
   if (d.kind === 'move' || d.kind === 'resize'){ if (d.moved) commit(); return; }
   d.tmp?.remove();
   const g = d.g, pg = S.pages[d.i], t = d.tool;
@@ -1297,7 +1367,7 @@ function textHit(i, x, y){
 }
 const hex2 = (r, g, b) => '#' + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 function sampleColors(i, b){
-  const el = pageEls[i], cv = el.querySelector('canvas'), k = cv.width / el.clientWidth;
+  const el = pageEls[i], cv = el.querySelector('canvas'), k = cv.width / el.querySelector('.pc').clientWidth;
   const ctx = cv.getContext('2d'); let bg = '#ffffff', fg = '#000000';
   try {
     const px = (x, y) => { const d = ctx.getImageData(clamp(Math.round(x*k), 0, cv.width-1), clamp(Math.round(y*k), 0, cv.height-1), 1, 1).data; return [d[0], d[1], d[2]]; };
@@ -1422,6 +1492,45 @@ viewer.addEventListener('pointermove', e => {
   d.style.cssText = `left:${hit.b.x}px;top:${hit.b.y}px;width:${hit.b.w}px;height:${hit.b.h}px`; pe.querySelector('.ov').appendChild(d);
 });
 
+
+/* ---------- ritaglio pagina ---------- */
+function cropTargets(scope){
+  if (scope === 'all') return S.pages.map((_, i) => i);
+  if (scope === 'sel' && S.sel.size) return [...S.sel].sort((a, b) => a - b);
+  return [S.cropDraft ? S.cropDraft.i : S.cur];
+}
+function applyCrop(){
+  const d = S.cropDraft; if (!d){ toast('Disegna prima il riquadro da tenere sulla pagina'); return; }
+  const targets = cropTargets($('#cpScope').value), hard = $('#cpHard').checked;
+  for (const i of targets){
+    const pg = S.pages[i], R = geoOf(pg).R, a = fromView(d.u0, d.v0, R), b = fromView(d.u1, d.v1, R);
+    pg.crop = { x0:Math.min(a[0], b[0]), y0:Math.min(a[1], b[1]), x1:Math.max(a[0], b[0]), y1:Math.max(a[1], b[1]) };
+    if (hard) pg.crop.hard = true;
+  }
+  commit(); S.cropDraft = null; setTool('select');
+  toast(`Ritaglio applicato a ${targets.length} ${targets.length === 1 ? 'pagina' : 'pagine'}`);
+}
+function resetCrop(){
+  const targets = cropTargets($('#cpScope').value); let n = 0;
+  targets.forEach(i => { if (S.pages[i].crop){ delete S.pages[i].crop; n++; } });
+  if (!n){ toast('Nessun ritaglio da rimuovere'); return; }
+  commit(); S.cropDraft = null; rebuild(); toast(`Ritaglio rimosso da ${n} ${n === 1 ? 'pagina' : 'pagine'}`);
+}
+async function autoCrop(){
+  const i = S.cropDraft ? S.cropDraft.i : S.cur; await renderPage(i);
+  const cv = pageEls[i]?.querySelector('canvas'); if (!cv || !cv.width){ toast('Pagina non ancora pronta, riprova'); return; }
+  const k = Math.min(1, 1400 / Math.max(cv.width, cv.height)), t = document.createElement('canvas');
+  t.width = Math.max(1, Math.round(cv.width*k)); t.height = Math.max(1, Math.round(cv.height*k));
+  const x = t.getContext('2d', { willReadFrequently:true }); x.fillStyle = '#fff'; x.fillRect(0, 0, t.width, t.height); x.drawImage(cv, 0, 0, t.width, t.height);
+  const d = x.getImageData(0, 0, t.width, t.height).data; let x0 = t.width, y0 = t.height, x1 = -1, y1 = -1;
+  for (let yy = 0; yy < t.height; yy++) for (let xx = 0; xx < t.width; xx++){ const n = (yy*t.width + xx)*4; if (d[n] < 245 || d[n+1] < 245 || d[n+2] < 245){ if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; } }
+  if (x1 < 0){ toast('Pagina vuota: nessun contenuto da rilevare'); return; }
+  const pad = 14;
+  S.cropDraft = { i, u0:clamp((x0 - pad)/t.width, 0, 1), v0:clamp((y0 - pad)/t.height, 0, 1), u1:clamp((x1 + 1 + pad)/t.width, 0, 1), v1:clamp((y1 + 1 + pad)/t.height, 0, 1) };
+  drawOverlay(i); toast('Area del contenuto rilevata: regola i bordi e premi «Applica ritaglio»');
+}
+$('#cpApply').onclick = applyCrop; $('#cpReset').onclick = resetCrop; $('#cpAuto').onclick = autoCrop;
+
 /* ---------- operazioni sulle pagine ---------- */
 const targetPages = () => S.sel.size ? [...S.sel].sort((a,b)=>a-b) : [S.cur];
 function bindThumb(th, i){
@@ -1498,7 +1607,7 @@ const SUBST = { '‘':"'", '’':"'", '“':'"', '”':'"', '–':'-', '—':'-'
 async function buildPdf(idxs){
   const { PDFDocument, StandardFonts, degrees, LineCapStyle } = PDFLib;
   const out = await PDFDocument.create();
-  const plan = idxs.map(i => ({ pg:S.pages[i], raster:S.pages[i].annots.some(a => a.t === 'redact' || a.strip) }));
+  const plan = idxs.map(i => ({ pg:S.pages[i], raster:S.pages[i].annots.some(a => a.t === 'redact' || a.strip) || !!S.pages[i].crop?.hard }));
 
   // copia le pagine originali (una sola chiamata per sorgente → risorse condivise)
   const bySrc = new Map();
@@ -1524,32 +1633,34 @@ async function buildPdf(idxs){
   const BASE = { Helvetica:.947, Times:.938, Courier:.867 };
 
   for (const p of plan){
-    const pg = p.pg, g = geoOf(pg);
+    const pg = p.pg, g = geoOf(pg, undefined, true), cwN = g.cu1 - g.cu0, chN = g.cv1 - g.cv0;
     let page, bx, by, bw, bh, Rraw;
     if (p.raster){
       // pagina con aree oscurate: viene rasterizzata, così il testo sotto è davvero eliminato
       const pp = getPdfPage(pg.src, pg.idx), sc = 2.5, vp = pp.getViewport({ scale:sc, rotation:g.R });
-      const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+      const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width*cwN); cv.height = Math.ceil(vp.height*chN);
       const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0,0,cv.width,cv.height);
-      await pp.render({ canvasContext:c, viewport:vp }).promise;
+      await pp.render({ canvasContext:c, viewport:vp, transform:[1, 0, 0, 1, -g.cu0*vp.width, -g.cv0*vp.height] }).promise;
+      const cpx = (u, v) => [(u - g.cu0)*vp.width, (v - g.cv0)*vp.height];
       c.fillStyle = '#000';
       for (const a of pg.annots) if (a.t === 'redact'){
-        const [u0,v0] = toView(a.x0,a.y0,g.R), [u1,v1] = toView(a.x1,a.y1,g.R);
-        c.fillRect(Math.min(u0,u1)*cv.width - 1, Math.min(v0,v1)*cv.height - 1, Math.abs(u1-u0)*cv.width + 2, Math.abs(v1-v0)*cv.height + 2);
+        const [u0,v0] = toView(a.x0,a.y0,g.R), [u1,v1] = toView(a.x1,a.y1,g.R), [px0, py0] = cpx(Math.min(u0,u1), Math.min(v0,v1)), [px1, py1] = cpx(Math.max(u0,u1), Math.max(v0,v1));
+        c.fillRect(px0 - 1, py0 - 1, px1 - px0 + 2, py1 - py0 + 2);
       }
       for (const a of pg.annots) if (a.strip){
-        const [vx, vy] = toView(a.cx, a.cy, g.R), ang = (g.R - a.cr) * Math.PI / 180, hw = a.w/2*sc, hh = a.h/2*sc;
-        c.save(); c.translate(vx*cv.width, vy*cv.height); c.rotate(ang); c.fillStyle = a.bg || '#fff'; c.fillRect(-hw-1, -hh-1, 2*hw+2, 2*hh+2); c.restore();
+        const [vx, vy] = cpx(...toView(a.cx, a.cy, g.R)), ang = (g.R - a.cr) * Math.PI / 180, hw = a.w/2*sc, hh = a.h/2*sc;
+        c.save(); c.translate(vx, vy); c.rotate(ang); c.fillStyle = a.bg || '#fff'; c.fillRect(-hw-1, -hh-1, 2*hw+2, 2*hh+2); c.restore();
       }
       const jpg = await new Promise(r => cv.toBlob(r, 'image/jpeg', .9)).then(b => b.arrayBuffer());
       const im = await out.embedJpg(new Uint8Array(jpg));
-      page = out.addPage([g.vw, g.vh]); page.drawImage(im, { x:0, y:0, width:g.vw, height:g.vh });
-      bx = 0; by = 0; bw = g.vw; bh = g.vh; Rraw = 0;
+      page = out.addPage([g.cvw, g.cvh]); page.drawImage(im, { x:0, y:0, width:g.cvw, height:g.cvh });
+      bx = 0; by = 0; bw = g.cvw; bh = g.cvh; Rraw = 0;
     } else {
       page = out.addPage(p.page); page.setRotation(degrees(g.R));
       const cb = page.getCropBox(); bx = cb.x; by = cb.y; bw = cb.width; bh = cb.height; Rraw = g.R;
+      if (pg.crop){ const c = pg.crop; page.setCropBox(bx + c.x0*bw, by + bh - c.y1*bh, (c.x1 - c.x0)*bw, (c.y1 - c.y0)*bh); }
     }
-    const raw = (nx, ny) => { let u = nx, v = ny; if (p.raster) [u,v] = toView(nx,ny,g.R); return [bx + u*bw, by + bh - v*bh]; };
+    const raw = (nx, ny) => { let u = nx, v = ny; if (p.raster){ [u,v] = toView(nx,ny,g.R); u = (u - g.cu0)/cwN; v = (v - g.cv0)/chN; } return [bx + u*bw, by + bh - v*bh]; };
 
     for (const a of pg.annots){
       if (a.t === 'redact') continue;
@@ -1818,6 +1929,7 @@ addEventListener('keydown', e => {
   if (mod && k === '-'){ e.preventDefault(); stepZoom(-1); return; }
   if (mod || !S.pages.length) return;
   if (e.key === 'Delete' || e.key === 'Backspace'){ if (S.selId){ e.preventDefault(); deleteSelected(); } return; }
+  if (e.key === 'Enter' && S.tool === 'crop' && S.cropDraft){ e.preventDefault(); applyCrop(); return; }
   if (e.key === 'Escape'){ if (S.selId) select(null); else setTool('select'); return; }
   if (e.key === 'PageDown' || e.key === 'ArrowRight' && S.tool==='select' && !S.selId){ gotoPage(S.cur+1); return; }
   if (e.key === 'PageUp' || e.key === 'ArrowLeft' && S.tool==='select' && !S.selId){ gotoPage(S.cur-1); return; }
@@ -1827,7 +1939,7 @@ addEventListener('keydown', e => {
     if (it.t === 'ink') it.pts = it.pts.map(p => [p[0]+dx, p[1]+dy]); else if ('cx' in it){ it.cx += dx; it.cy += dy; } else { it.x0+=dx; it.x1+=dx; it.y0+=dy; it.y1+=dy; }
     drawOverlay(i); clearTimeout(S.nudge); S.nudge = setTimeout(commit, 400); return;
   }
-  const map = { v:'select', e:'edit', t:'text', n:'note', h:'hl', d:'ink', r:'rect', w:'redact' };
+  const map = { v:'select', c:'crop', e:'edit', t:'text', n:'note', h:'hl', d:'ink', r:'rect', w:'redact' };
   if (map[k]) setTool(map[k]);
 });
 addEventListener('beforeunload', e => { if (S.dirty && S.pages.length){ e.preventDefault(); e.returnValue = ''; } });
